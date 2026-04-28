@@ -8,50 +8,154 @@ import { UsersService } from '../users/users.service';
 import { User } from '../users/users.schema';
 import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
+import * as nodemailer from 'nodemailer';
 import {
   JwtPayload,
   LoginPayload,
-  SignUpPayload,
+  SignUpInitPayload,
+  VerifyOtpPayload,
+  CompleteSignupPayload,
 } from './interfaces/auth-payload.interface';
 
 @Injectable()
 export class AuthService {
+  private transporter: nodemailer.Transporter;
+
   constructor(
     private usersService: UsersService,
     private jwtService: JwtService,
-  ) {}
+  ) {
+    this.transporter = nodemailer.createTransport({
+      host: 'smtp.titan.email',
+      port: 465,
+      secure: true, // Titan Mail uses SSL on port 465
+      auth: {
+        user: 'awais_arjumand@ragzon.com',
+        pass: 'Alpha12@etc',
+      },
+    });
+  }
 
-  async signup(data: SignUpPayload) {
+  // Generates 6-digit numeric OTP
+  private generateOtp(): string {
+    return Math.floor(100000 + Math.random() * 900000).toString();
+  }
+
+  async signup(data: SignUpInitPayload) {
+    const existingUser = await this.usersService.findByEmail(data.email);
+
+    if (existingUser && existingUser.isVerified) {
+      throw new BadRequestException('User already exists');
+    }
+
+    const otp = this.generateOtp();
+    const hashedOtp = await bcrypt.hash(otp, 10);
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    let userId: string;
+
+    if (existingUser) {
+      // User exists but unverified. Update OTP and resend.
+      await this.usersService.updateUser(existingUser._id.toString(), {
+        verificationOtp: hashedOtp,
+        otpExpiresAt,
+      });
+      userId = existingUser._id.toString();
+    } else {
+      // Create fresh unverified user
+      const newUser = await this.usersService.create({
+        ...data,
+        isVerified: false,
+        verificationOtp: hashedOtp,
+        otpExpiresAt,
+      });
+      userId = newUser._id.toString();
+    }
+
+    // Send the email
+    await this.transporter.sendMail({
+      from: '"Kips App" <awais_arjumand@ragzon.com>',
+      to: data.email,
+      subject: 'Your Verification OTP',
+      text: `Welcome! Your verification OTP is: ${otp}. It expires in 10 minutes.`,
+      html: `<b>Welcome!</b><br>Your verification OTP is: <h2>${otp}</h2><br>It expires in 10 minutes.`,
+    });
+
+    return {
+      message: 'OTP sent to your email. Please verify to continue.',
+      userId,
+    };
+  }
+
+  async verifyOtp(data: VerifyOtpPayload) {
+    const user = await this.usersService.findById(data.userId);
+
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+
+    if (user.isVerified) {
+      throw new BadRequestException('User is already verified');
+    }
+
+    if (user.otpExpiresAt && user.otpExpiresAt < new Date()) {
+      throw new BadRequestException('OTP has expired');
+    }
+
+    const isValidOtp = await bcrypt.compare(data.otp, user.verificationOtp);
+    if (!isValidOtp) {
+      throw new BadRequestException('Invalid OTP');
+    }
+
+    await this.usersService.updateUser(user._id.toString(), {
+      isVerified: true,
+      verificationOtp: '',
+      otpExpiresAt: null,
+    });
+
+    return { message: 'OTP verified successfully' };
+  }
+
+  async completeSignup(data: CompleteSignupPayload) {
+    const user = await this.usersService.findById(data.userId);
+
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+
+    if (!user.isVerified) {
+      throw new BadRequestException(
+        'Email not verified. Please verify OTP first.',
+      );
+    }
+
+    if (user.password) {
+      throw new BadRequestException('User has already completed signup');
+    }
+
     if (data.password !== data.confirmPassword) {
       throw new BadRequestException('Passwords do not match');
     }
 
-    const existingUser = await this.usersService.findByEmail(data.email);
-
-    if (existingUser) {
-      throw new BadRequestException('User already exists');
-    }
-
     const hashedPassword = await bcrypt.hash(data.password, 10);
 
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { confirmPassword, ...userData } = data;
-
-    const newUser = await this.usersService.create({
-      ...userData,
+    // Update with final fields
+    await this.usersService.updateUser(user._id.toString(), {
+      phoneNumber: data.phoneNumber,
+      gender: data.gender,
       password: hashedPassword,
     });
 
-    const tokens = this.generateTokens(newUser._id.toString());
-    await this.pushRefreshToken(newUser._id.toString(), tokens.refreshToken);
+    const tokens = this.generateTokens(user._id.toString());
+    await this.pushRefreshToken(user._id.toString(), tokens.refreshToken);
 
     const sanitizedUser = {
-      id: newUser._id,
-      email: newUser.email,
-      firstName: newUser.firstName,
-      lastName: newUser.lastName,
-      phoneNumber: newUser.phoneNumber,
-      gender: newUser.gender,
+      id: String(user._id),
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      phoneNumber: data.phoneNumber,
+      gender: data.gender,
     };
 
     return {
@@ -67,6 +171,16 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email');
     }
 
+    if (!user.isVerified) {
+      // If user is not verified, we stop the login and tell them to verify.
+      // We can also return the userId in the exception if we want the frontend to redirect to OTP page.
+      throw new BadRequestException({
+        message: 'Email not verified. Please verify your account.',
+        userId: user._id.toString(),
+        isVerified: false,
+      });
+    }
+
     const isMatch = await bcrypt.compare(data.password, user.password);
 
     if (!isMatch) {
@@ -79,7 +193,7 @@ export class AuthService {
     await this.pushRefreshToken(user._id.toString(), tokens.refreshToken);
 
     const sanitizedUser = {
-      id: user._id,
+      id: String(user._id),
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,

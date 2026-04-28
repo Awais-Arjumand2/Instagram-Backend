@@ -2,7 +2,9 @@ import { Body, Controller, Post } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import type {
   LoginPayload,
-  SignUpPayload,
+  SignUpInitPayload,
+  VerifyOtpPayload,
+  CompleteSignupPayload,
 } from './interfaces/auth-payload.interface';
 
 @Controller('auth')
@@ -10,8 +12,18 @@ export class AuthController {
   constructor(private authService: AuthService) {}
 
   @Post('signup')
-  signup(@Body() body: SignUpPayload) {
+  signup(@Body() body: SignUpInitPayload) {
     return this.authService.signup(body);
+  }
+
+  @Post('verify-otp')
+  verifyOtp(@Body() body: VerifyOtpPayload) {
+    return this.authService.verifyOtp(body);
+  }
+
+  @Post('complete-signup')
+  async completeSignup(@Body() body: CompleteSignupPayload) {
+    return await this.authService.completeSignup(body);
   }
 
   @Post('login')

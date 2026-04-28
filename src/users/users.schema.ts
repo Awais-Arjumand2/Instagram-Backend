@@ -23,6 +23,15 @@ export class User {
   @Prop()
   password: string;
 
+  @Prop({ default: false })
+  isVerified: boolean;
+
+  @Prop()
+  verificationOtp: string;
+
+  @Prop()
+  otpExpiresAt: Date;
+
   @Prop({
     type: [
       {
