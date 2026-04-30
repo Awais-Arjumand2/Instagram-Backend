@@ -15,6 +15,9 @@ import {
   SignUpInitPayload,
   VerifyOtpPayload,
   CompleteSignupPayload,
+  ForgotPasswordPayload,
+  ResetPasswordPayload,
+  GoogleProfile,
 } from './interfaces/auth-payload.interface';
 
 @Injectable()
@@ -74,7 +77,7 @@ export class AuthService {
 
     // Send the email
     await this.transporter.sendMail({
-      from: '"Kips App" <awais_arjumand@ragzon.com>',
+      from: '"Instagram Clone" <awais_arjumand@ragzon.com>',
       to: data.email,
       subject: 'Your Verification OTP',
       text: `Welcome! Your verification OTP is: ${otp}. It expires in 10 minutes.`,
@@ -94,10 +97,6 @@ export class AuthService {
       throw new BadRequestException('User not found');
     }
 
-    if (user.isVerified) {
-      throw new BadRequestException('User is already verified');
-    }
-
     if (user.otpExpiresAt && user.otpExpiresAt < new Date()) {
       throw new BadRequestException('OTP has expired');
     }
@@ -109,8 +108,8 @@ export class AuthService {
 
     await this.usersService.updateUser(user._id.toString(), {
       isVerified: true,
-      verificationOtp: '',
-      otpExpiresAt: null,
+      // We don't clear OTP here anymore, we clear it in the final steps
+      // (completeSignup or resetPassword) to allow 3-step flows to work.
     });
 
     return { message: 'OTP verified successfully' };
@@ -139,11 +138,13 @@ export class AuthService {
 
     const hashedPassword = await bcrypt.hash(data.password, 10);
 
-    // Update with final fields
+    // Update with final fields and clear OTP
     await this.usersService.updateUser(user._id.toString(), {
       phoneNumber: data.phoneNumber,
       gender: data.gender,
       password: hashedPassword,
+      verificationOtp: '',
+      otpExpiresAt: null,
     });
 
     const tokens = this.generateTokens(user._id.toString());
@@ -286,5 +287,113 @@ export class AuthService {
       }
     }
     return { message: 'Logged out successfully' };
+  }
+
+  async forgotPassword(data: ForgotPasswordPayload) {
+    const user = await this.usersService.findByEmail(data.email);
+
+    if (!user) {
+      // For security reasons, we might not want to tell if email exists,
+      // but usually for forgot password it's okay.
+      throw new BadRequestException('User with this email does not exist');
+    }
+
+    if (!user.isVerified) {
+      throw new BadRequestException(
+        'Email not verified. Please verify your account first.',
+      );
+    }
+
+    const otp = this.generateOtp();
+    const hashedOtp = await bcrypt.hash(otp, 10);
+    const otpExpiresAt = new Date(Date.now() + 10 * 60 * 1000); // 10 minutes
+
+    await this.usersService.updateUser(user._id.toString(), {
+      verificationOtp: hashedOtp,
+      otpExpiresAt,
+    });
+
+    await this.transporter.sendMail({
+      from: '"Kips App" <awais_arjumand@ragzon.com>',
+      to: data.email,
+      subject: 'Password Reset OTP',
+      text: `Hello! Your password reset OTP is: ${otp}. It expires in 10 minutes.`,
+      html: `<b>Hello!</b><br>Your password reset OTP is: <h2>${otp}</h2><br>It expires in 10 minutes.`,
+    });
+
+    return {
+      message: 'Password reset OTP sent to your email.',
+      userId: user._id.toString(),
+    };
+  }
+
+  async resetPassword(data: ResetPasswordPayload) {
+    const user = await this.usersService.findById(data.userId);
+
+    if (!user) {
+      throw new BadRequestException('User not found');
+    }
+
+    if (user.otpExpiresAt && user.otpExpiresAt < new Date()) {
+      throw new BadRequestException('OTP has expired');
+    }
+
+    const isValidOtp = await bcrypt.compare(data.otp, user.verificationOtp);
+    if (!isValidOtp) {
+      throw new BadRequestException('Invalid OTP');
+    }
+
+    if (data.newPassword !== data.confirmPassword) {
+      throw new BadRequestException('Passwords do not match');
+    }
+
+    const hashedPassword = await bcrypt.hash(data.newPassword, 10);
+
+    await this.usersService.updateUser(user._id.toString(), {
+      password: hashedPassword,
+      verificationOtp: '',
+      otpExpiresAt: null,
+    });
+
+    return {
+      message:
+        'Password reset successful. You can now login with your new password.',
+    };
+  }
+
+  async validateGoogleUser(profile: GoogleProfile) {
+    const { googleId, email, firstName, lastName } = profile;
+
+    let user = await this.usersService.findByEmail(email);
+
+    if (!user) {
+      // Create new user if doesn't exist
+      user = await this.usersService.create({
+        email,
+        firstName,
+        lastName,
+        googleId,
+        isVerified: true, // Google users are verified
+      });
+    } else if (!user.googleId) {
+      // Link googleId if user exists but was created via signup
+      await this.usersService.updateUser(user._id.toString(), {
+        googleId,
+        isVerified: true,
+      });
+    }
+
+    const tokens = this.generateTokens(user._id.toString());
+    await this.pushRefreshToken(user._id.toString(), tokens.refreshToken);
+
+    return {
+      user: {
+        id: String(user._id),
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+      },
+      ...tokens,
+    };
   }
 }
