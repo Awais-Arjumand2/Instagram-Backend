@@ -43,6 +43,9 @@ export class User {
     default: [],
   })
   refreshTokens: { token: string; isRevoked: boolean; createdAt: Date }[];
+
+  @Prop()
+  googleId: string;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

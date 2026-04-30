@@ -27,3 +27,21 @@ export interface JwtPayload {
   iat?: number;
   exp?: number;
 }
+
+export interface ForgotPasswordPayload {
+  email: string;
+}
+
+export interface ResetPasswordPayload {
+  userId: string;
+  otp: string;
+  newPassword: string;
+  confirmPassword: string;
+}
+
+export interface GoogleProfile {
+  googleId: string;
+  email: string;
+  firstName: string;
+  lastName: string;
+}
